@@ -8,92 +8,39 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+client = OpenAI(api_key=os.getenv("OPENAI_API"))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
-OPENAI_KEY = os.environ["OPENAI_API"]
+
 HEADERS = {"Authorization": f"Bearer {GITHUB_TOKEN}"} if GITHUB_TOKEN else {}
 
-MODEL = "gpt-4o-mini"
+EMBED_MODEL = "text-embedding-3-small"
+MODEL = "gpt-4.1-mini"
+
+TOP_K = 10
+CHUNK_SIZE = 1200
 MIN_LINES = 20
-MAX_PAYLOAD = 120_000
 
-TEXT_EXTS = {".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".rs", ".sh", "c", "cpp"}
-EXCLUDE = {"tests/", "docs/", "examples/", "node_modules/", "dist/", "build/"}
-IMPORTANT = {"src/", "app/", "lib/", "api/", "services/"}
-
-llm = OpenAI(api_key=OPENAI_KEY)
+TEXT_EXTS = {".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".rs", ".c", ".cpp", ".html"}
+EXCLUDE = {"tests/", "docs/", "node_modules/", "dist/", "build/"}
 
 
-def normalize_score(v):
-    try:
-        v = float(v)
-        if 0 <= v <= 10:
-            v *= 10
-        return max(0, min(100, v))
-    except Exception:
-        return 0.0
+def from_upload(text: str, filename="upload"):
+    return {filename: text}
 
 
-def extract_text(resp):
-    if hasattr(resp, "output_text"):
-        return resp.output_text
-    out = []
-    for m in getattr(resp, "output", []):
-        for p in getattr(m, "content", []):
-            if getattr(p, "type", "") == "output_text":
-                out.append(p.text)
-    return "".join(out)
-
-
-def safe_json(text):
-    try:
-        return json.loads(text)
-    except Exception:
-        m = re.search(r"\{[\s\S]*\}", text)
-        return json.loads(m.group()) if m else {}
-
-
-def analyze(payload):
-    prompt = f"""
-Analyze the codebase as a whole.
-
-Score each metric from 0 to 100.
-
-Return ONLY JSON with:
-overall_score, readability, maintainability, performance, description
-
-Code:
-{json.dumps(payload, ensure_ascii=False)}
-"""
-
-    r = llm.responses.create(
-        model=MODEL,
-        input=[{"role": "user", "content": prompt}]
-    )
-
-    data = safe_json(extract_text(r))
-
-    return {
-        "overall_score": normalize_score(data.get("overall_score")),
-        "readability": normalize_score(data.get("readability")),
-        "maintainability": normalize_score(data.get("maintainability")),
-        "performance": data.get("performance", "Unknown"),
-        "description": data.get("description", "No description"),
-    }
-
-
-def fetch_repo_and_analyze(url):
-    m = re.match(r"https?://github.com/([^/]+)/([^/]+)", url)
+def from_github(repo_url: str):
+    m = re.match(r"https?://github.com/([^/]+)/([^/]+)", repo_url)
     if not m:
         raise ValueError("Invalid GitHub URL")
 
     owner, repo = m.groups()
 
-    repo_info = requests.get(
+    repo_data = requests.get(
         f"https://api.github.com/repos/{owner}/{repo}",
         headers=HEADERS
     ).json()
 
-    branch = repo_info.get("default_branch", "main")
+    branch = repo_data.get("default_branch", "main")
 
     tree = requests.get(
         f"https://api.github.com/repos/{owner}/{repo}/git/trees/{branch}?recursive=1",
@@ -103,37 +50,134 @@ def fetch_repo_and_analyze(url):
     files = {}
 
     for f in tree:
-        path = f.get("path", "")
-        if (
-            f.get("type") != "blob"
-            or not any(path.endswith(e) for e in TEXT_EXTS)
-            or any(path.startswith(x) for x in EXCLUDE)
-            or not (any(path.startswith(i) for i in IMPORTANT) or path.count("/") <= 3)
-        ):
+        path = f["path"]
+
+        if f["type"] != "blob":
+            continue
+
+        if any(path.startswith(x) for x in EXCLUDE):
+            continue
+
+        if not any(path.endswith(ext) for ext in TEXT_EXTS):
             continue
 
         blob = requests.get(f["url"], headers=HEADERS).json()
-        code = base64.b64decode(blob.get("content", "")).decode("utf-8", "ignore")
+        code = base64.b64decode(blob["content"]).decode("utf-8", "ignore")
 
         if code.count("\n") < MIN_LINES:
             continue
 
         files[path] = code
 
-        if len(json.dumps(files)) > MAX_PAYLOAD:
-            break
+    return files
 
+
+def chunk(text):
+    return [text[i:i+CHUNK_SIZE] for i in range(0, len(text), CHUNK_SIZE)]
+
+
+def embed(texts):
+    if not texts:
+        return []
+    r = client.embeddings.create(
+        model=EMBED_MODEL,
+        input=texts
+    )
+    return [e.embedding for e in r.data]
+
+
+def build_index(files):
     if not files:
-        return {
-            "overall_score": 0,
-            "readability": 0,
-            "maintainability": 0,
-            "performance": "N/A",
-            "description": "No relevant files found.",
-        }
+        return []
 
-    return analyze(files)
+    docs = []
+
+    for path, code in files.items():
+        for i, c in enumerate(chunk(code)):
+            if c.strip():
+                docs.append({
+                    "path": path,
+                    "chunk": c,
+                    "embedding": None
+                })
+
+    if not docs:
+        return []
+
+    embeddings = embed([d["chunk"] for d in docs])
+
+    for d, e in zip(docs, embeddings):
+        d["embedding"] = e
+
+    return docs
 
 
-def analyze_uploaded_file(content: str):
-    return analyze(content)
+def cosine(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def retrieve(index, query):
+    if not index:
+        return []
+
+    q = embed([query])[0]
+
+    scored = [
+        (cosine(q, d["embedding"]), d)
+        for d in index
+    ]
+
+    scored.sort(reverse=True, key=lambda x: x[0])
+
+    return [d for _, d in scored[:TOP_K]]
+
+
+def analyze(index):
+    if not index:
+        raise ValueError("No indexable content found. Check that the repo contains supported file types with at least 20 lines.")
+
+    ctx = retrieve(index, "architecture code quality performance")
+
+    prompt = {
+        "task": "Analyze codebase, score is from 0-100",
+        "output_format": {
+            "overall_score": "number",
+            "readability": "number",
+            "maintainability": "number",
+            "performance": "number",
+            "description": "string"
+        },
+        "code": [c["chunk"] for c in ctx]
+    }
+
+    r = client.responses.create(
+        model=MODEL,
+        input=json.dumps(prompt)
+    )
+
+    return json.loads(r.output_text)
+
+
+def analyze_input(source):
+    if isinstance(source, dict):
+        files = source
+
+    elif isinstance(source, str) and "github.com" in source:
+        files = from_github(source)
+
+    elif isinstance(source, str):
+        files = from_upload(source)
+
+    else:
+        raise ValueError("Unsupported input type")
+
+    index = build_index(files)
+    return analyze(index)
+
+
+def fetch_repo_and_analyze(url):
+    return analyze_input(url)
+
+
+def analyze_uploaded_file(text):
+    return analyze_input(text)
