@@ -15,7 +15,7 @@ GitReview is an AI-powered code analysis tool that helps developers review and e
 
 ### Backend
 - **Flask**: Python web framework for the API server
-- **OpenAI GPT-4o-mini**: AI model for code analysis
+- **OpenAI** (`gpt-4.1-mini` + `text-embedding-3-small`): analysis and embeddings
 - **GitHub API**: For fetching repository contents
 - **Flask-CORS**: Cross-origin resource sharing support
 
@@ -23,6 +23,16 @@ GitReview is an AI-powered code analysis tool that helps developers review and e
 - **React**: JavaScript library for building user interfaces
 - **Framer Motion**: Animation library for smooth interactions
 - **React Snow Overlay**: Seasonal snow effect overlay
+
+## How it works (RAG)
+
+1. **Ingest**: repos are fetched as one zip (not per-file API calls). Only functional source is kept; docs, tests, lockfiles, media, binaries, vendored/minified/generated files are dropped. Any file type is accepted, as is a `.zip` upload.
+2. **Chunk**: files are split into line-aligned sections at function/class boundaries (~1500 chars), each tagged `path:start-end`.
+3. **Embed**: batched, parallel, and cached in SQLite by content hash, so re-reviewing a repo only embeds what changed.
+4. **Retrieve**: numpy cosine search over several queries (architecture, security, performance, maintainability), merged round-robin with a per-file cap for diversity.
+5. **Analyze**: the LLM scores the repo from the retrieved sections plus a file overview.
+
+Limits: 150 MB archive, 500 KB per file, 12,000 chunks. Optional env: `CHAT_MODEL`, `EMBED_MODEL`, `EMBED_CACHE`.
 
 ## Prerequisites
 
@@ -42,7 +52,7 @@ GitReview is an AI-powered code analysis tool that helps developers review and e
 2. **Backend Setup:**
    ```bash
    cd backend
-   pip install flask flask-cors openai python-dotenv requests
+   pip install -r requirements.txt
    ```
 
 3. **Frontend Setup:**

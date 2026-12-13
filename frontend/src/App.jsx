@@ -180,7 +180,7 @@ function App() {
                 <p><strong>Overall Score:</strong> <span className="score overall">{analysis.overall_score}/100</span></p>
                 <p><strong>Readability:</strong> <span className="score readability">{analysis.readability}/100</span></p>
                 <p><strong>Maintainability:</strong> <span className="score maintainability">{analysis.maintainability}/100</span></p>
-                <p><strong>Performance:</strong> <span className="performance">{analysis.performance}</span></p>
+                <p><strong>Performance:</strong> <span className="score performance">{analysis.performance}/100</span></p>
                 <p><strong>Description:</strong> <span className="description">{analysis.description}</span></p>
               </div>
             ) : (
