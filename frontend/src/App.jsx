@@ -3,6 +3,8 @@ import { motion } from "framer-motion";
 import { SnowOverlay } from "react-snow-overlay";
 import "./App.css";
 
+const API = process.env.REACT_APP_API_URL || "http://127.0.0.1:5000";
+
 function App() {
   const [mode, setMode] = useState("text");
   const [input, setInput] = useState("");
@@ -49,12 +51,12 @@ function App() {
       if (mode === "text") {
         const formData = new FormData();
         formData.append('file', file);
-        response = await fetch('http://127.0.0.1:5000/upload/', {
+        response = await fetch(`${API}/upload/`, {
           method: 'POST',
           body: formData
         });
       } else {
-        response = await fetch('http://127.0.0.1:5000/analyze_repo/', {
+        response = await fetch(`${API}/analyze_repo/`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json'

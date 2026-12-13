@@ -75,6 +75,8 @@ Limits: 150 MB archive, 500 KB per file, 12,000 chunks. Optional env: `CHAT_MODE
    GITHUB_TOKEN=your_github_token_here  # Optional
    ```
 
+To point the frontend at a different backend, copy `frontend/.env.example` to `frontend/.env` and set `REACT_APP_API_URL` (default `http://127.0.0.1:5000`).
+
 ## Running the Application
 
 1. **Start the Backend Server:**
